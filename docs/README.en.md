@@ -4,13 +4,13 @@ Refreshes the daily Loomy gift points and claims rewards for the eight onboardin
 
 [简体中文](../README.md) · [English](README.en.md) · [繁體中文](README.zh-Hant.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português (BR)](README.pt-BR.md)
 
-**Current version:** v1.0.4
+**Current version:** v1.1.0
 
 For the complete Chinese documentation, see [../README.md](../README.md).
 
 ## Highlights
 
-- Calls the daily first-login endpoint to refresh gift points idempotently.
+- Daily check-in uses the Loomy 2.0 workspace endpoints: `GET /api/workspace/auth/points-summary` then `POST /api/workspace/points/daily-check-in` with `{"businessDate":"YYYY-MM-DD"}` (Beijing day); the old `first-login` endpoint no longer credits points.
 - Submits the eight onboarding tasks and tracks up to 10000 points.
 - Stores a local completion snapshot after all tasks are settled.
 - Provides `--tasks`, `--claim KEY`, and `--refresh` for inspection and recovery.

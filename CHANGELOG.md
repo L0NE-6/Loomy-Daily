@@ -1,5 +1,17 @@
 # 更新日志
 
+## v1.1.0（2026-12-29）
+
+- 每日签到改用 Loomy 2.0 工作区接口：`GET /api/workspace/auth/points-summary` 读
+  `data.dailyCheckIn.status`，未签时 `POST /api/workspace/points/daily-check-in`
+  （body `{"businessDate": "YYYY-MM-DD"}`，北京时间）并回读确认 `status=claimed` 且业务日一致。
+- 旧接口 `loomyad /api/v1/points/first-login` 已失效（返回成功但积分不到账、`dailyCheckIn`
+  仍为 `false`），不再调用。
+- 请求带 `Authorization: Bearer` + `token` + `x-loomy-client: loomy-desktop/2.0.2`；不需要网页会话 Cookie。
+- 需要人机验证（`FREE_REWARD_VERIFICATION_REQUIRED` / `verificationId` / `captchaId`）时如实失败，
+  不当作已签到；登录态失效（401/403、`100002`）抛出登录失效。
+- 新增 5 条签到回归（已签跳过、签到回读、验证码、业务日不一致、会话失效），全量 11 项测试通过。
+
 ## v1.0.4（2026-11-12）
 
 - 新手任务领取后重新读取任务清单，不再只信任 complete 接口回执。

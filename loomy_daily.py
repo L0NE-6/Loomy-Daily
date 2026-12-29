@@ -4,11 +4,13 @@
 ------------------------------------------------------------
 
 📌 功能
-   Loomy 没有独立签到接口，它的「每日赠送积分」由每日首次登录触发：
-   1. POST /api/v1/points/first-login          刷新每日赠送积分（按天幂等）
-   2. GET  /api/v1/onboarding/tasks            读新手任务完成表
-   3. POST /api/v1/onboarding/tasks/complete   逐个领取未完成任务（共 8 项 / 10000 分）
-   4. GET  /api/v1/onboarding/tasks            再次回读状态与积分增量
+   每日签到（Loomy 2.0 工作区接口，Bearer + token 头）：
+   1. GET  /api/workspace/auth/points-summary      读 data.dailyCheckIn.status
+   2. POST /api/workspace/points/daily-check-in    未签时提交 {"businessDate": 北京今天}
+      回读确认 status=claimed 且 businessDate 一致才算成功（旧 first-login 接口已失效）
+   3. GET  /api/v1/onboarding/tasks            读新手任务完成表
+   4. POST /api/v1/onboarding/tasks/complete   逐个领取未完成任务（共 8 项 / 10000 分）
+   5. GET  /api/v1/onboarding/tasks            再次回读状态与积分增量
    只有回读确认 done=true 且 earned 增量匹配，才把领取结果算作成功；
    无变化记为 pending，回读失败记为 unconfirmed。
    新手任务默认领取，可用 --no-onboarding 或 LOOMY_ONBOARDING=0 关闭。
@@ -53,11 +55,16 @@ except Exception:
     pass
 
 BASE = "https://loomyad.xunfei.cn"
-FIRST_LOGIN_PATH = "/api/v1/points/first-login"
+# Loomy 2.0 工作区接口（每日签到）：Bearer + token 头即可，不要求网站会话 Cookie
+WORKSPACE_BASE = os.environ.get("LOOMY_WORKSPACE_BASE", "https://loomy.xunfei.cn").rstrip("/")
+POINTS_SUMMARY_PATH = "/api/workspace/auth/points-summary"
+DAILY_CHECKIN_PATH = "/api/workspace/points/daily-check-in"
+CLIENT_VERSION = "2.0.2"
 TASKS_PATH = "/api/v1/onboarding/tasks"
 COMPLETE_PATH = "/api/v1/onboarding/tasks/complete"
 SUCCESS_CODE = "000000"
 AUTH_ERROR_CODES = ("020002", "100002")
+WORKSPACE_AUTH_CODES = ("100002", "UNAUTHENTICATED", "020002")
 
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loomy_onboarding.json")
 TOTAL_POINTS = 10000
@@ -145,23 +152,79 @@ def upstream_message(payload):
 
 # ---------- 上游协议 ----------
 
-def first_login(session_token):
-    response = request("POST", BASE + FIRST_LOGIN_PATH, headers=token_headers(session_token),
-                       body={}, timeout=20)
-    payload = json_of(response)
+def beijing_date():
+    """北京时间的业务日（YYYY-MM-DD），签到请求体与回读校验都用它。"""
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
+
+
+def workspace_headers(session_token, with_body=False):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": "Bearer %s" % session_token,
+        "token": session_token,
+        "x-loomy-client": "loomy-desktop/%s" % CLIENT_VERSION,
+    }
+    if with_body:
+        headers["Content-Type"] = "application/json"
+    return headers
+
+
+def workspace_call(method, path, session_token, body=None):
+    answer = request(method, WORKSPACE_BASE + path,
+                     headers=workspace_headers(session_token, body is not None),
+                     body=body, timeout=20)
+    payload = json_of(answer)
+    if not isinstance(payload, dict):
+        raise RuntimeError("积分接口响应不是 JSON（HTTP %s）" % getattr(answer, "status_code", "?"))
     code = business_code(payload)
-    if response.status_code in (401, 403) or code in AUTH_ERROR_CODES:
+    if answer.status_code in (401, 403) or code in WORKSPACE_AUTH_CODES:
         raise RuntimeError("登录状态失效，重新登录一下吧该账号")
-    if code != SUCCESS_CODE:
-        message = upstream_message(payload) or ("code=%s" % code)
-        return False, "每日积分刷新失败：%s" % message
-    balance = None
-    data = payload.get("data")
-    if isinstance(data, dict):
-        balance = data.get("dailyBalance")
-        if balance is None and isinstance(data.get("data"), dict):
-            balance = data["data"].get("dailyBalance")
-    return True, ("每日赠送积分已刷新（当前 %s）" % balance) if balance is not None else "每日赠送积分已刷新"
+    return answer.status_code, payload
+
+
+def daily_checkin(session_token):
+    """每日签到（Loomy 2.0 工作区接口）。
+
+    GET  /api/workspace/auth/points-summary
+         -> data.dailyCheckIn {status: "false"|"claimed", amount, businessDate, resetsAt}
+    POST /api/workspace/points/daily-check-in {"businessDate": "YYYY-MM-DD"}
+         -> data.dailyCheckIn {status: "claimed", amount, businessDate}
+
+    旧接口 loomyad `/api/v1/points/first-login` 已经失效：它照样返回成功，
+    但每日积分不到账、dailyCheckIn 仍是 false，所以不再调用。
+    """
+    today = beijing_date()
+    status, payload = workspace_call("GET", POINTS_SUMMARY_PATH, session_token)
+    if payload.get("success") is not True:
+        message = first_text(payload.get("error"), payload.get("message")) or ("HTTP %s" % status)
+        return False, "读取每日签到状态失败：%s" % message
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    info = data.get("dailyCheckIn") if isinstance(data.get("dailyCheckIn"), dict) else {}
+    if info.get("status") == "claimed":
+        return True, "今日已签到（%s，每日赠送 %s 积分，当前剩余 %s）" % (
+            info.get("businessDate") or today, info.get("amount"), data.get("daily"))
+
+    if info.get("status") != "false":
+        return False, "当前签到状态不可用（%s）" % (info.get("status") or "未知")
+
+    business_date = info.get("businessDate") or today
+    status, payload = workspace_call("POST", DAILY_CHECKIN_PATH, session_token,
+                                     body={"businessDate": business_date})
+    code = business_code(payload)
+    if code == "FREE_REWARD_VERIFICATION_REQUIRED" or payload.get("verificationId") or payload.get("captchaId"):
+        return False, "每日签到需要安全验证（人机验证），请在 Loomy 客户端或官网手动签到"
+    if payload.get("success") is not True:
+        message = first_text(payload.get("error"), payload.get("message")) or ("HTTP %s" % status)
+        return False, "每日签到失败：%s" % message
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    after = data.get("dailyCheckIn") if isinstance(data.get("dailyCheckIn"), dict) else {}
+    if after.get("status") != "claimed" or after.get("businessDate") != business_date:
+        return False, "每日签到未确认（状态 %s，业务日 %s）" % (
+            after.get("status") or "未知", after.get("businessDate") or "未知")
+    amount = after.get("amount")
+    if amount is None:
+        amount = info.get("amount")
+    return True, "每日签到成功 +%s 积分（%s）" % (amount, after.get("businessDate"))
 
 
 def token_fp(session_token):
@@ -524,7 +587,7 @@ def log_task_list(payload):
 
 
 def do_checkin(account):
-    success, message = first_login(account["session"])
+    success, message = daily_checkin(account["session"])
     if not success:
         return False, message
     parts = [message]

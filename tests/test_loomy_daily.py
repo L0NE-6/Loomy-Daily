@@ -206,3 +206,91 @@ class LoomyClaimReadbackTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoomyDailyCheckinTests(unittest.TestCase):
+    def _run(self, responses):
+        calls = []
+
+        def fake_request(method, url, headers=None, body=None, timeout=20, retries=3):
+            calls.append((method, url, headers, body))
+            payload = responses.pop(0)
+            if isinstance(payload, Exception):
+                raise payload
+            return FakeResponse(payload)
+
+        with patch.object(loomy_daily, "request", side_effect=fake_request):
+            result = loomy_daily.daily_checkin("session-secret")
+        return result, calls
+
+    def test_already_claimed_skips_post(self):
+        (ok, message), calls = self._run([
+            {
+                "success": True,
+                "data": {
+                    "daily": 5000,
+                    "dailyCheckIn": {"status": "claimed", "amount": 5000, "businessDate": "2026-12-29"},
+                },
+            }
+        ])
+        self.assertTrue(ok)
+        self.assertIn("今日已签到", message)
+        self.assertEqual(1, len(calls))
+        self.assertEqual("GET", calls[0][0])
+        self.assertTrue(calls[0][1].endswith(loomy_daily.POINTS_SUMMARY_PATH))
+        self.assertEqual("Bearer session-secret", calls[0][2]["Authorization"])
+        self.assertEqual("session-secret", calls[0][2]["token"])
+
+    def test_false_status_posts_daily_checkin_and_reads_back(self):
+        today = loomy_daily.beijing_date()
+        (ok, message), calls = self._run([
+            {
+                "success": True,
+                "data": {
+                    "daily": 0,
+                    "dailyCheckIn": {"status": "false", "amount": 5000, "businessDate": today},
+                },
+            },
+            {
+                "success": True,
+                "data": {
+                    "dailyCheckIn": {"status": "claimed", "amount": 5000, "businessDate": today},
+                },
+            },
+        ])
+        self.assertTrue(ok)
+        self.assertIn("5000", message)
+        self.assertEqual(2, len(calls))
+        self.assertEqual("POST", calls[1][0])
+        self.assertTrue(calls[1][1].endswith(loomy_daily.DAILY_CHECKIN_PATH))
+        self.assertEqual({"businessDate": today}, calls[1][3])
+
+    def test_verification_required_is_reported(self):
+        (ok, message), calls = self._run([
+            {
+                "success": True,
+                "data": {"dailyCheckIn": {"status": "false", "amount": 5000}},
+            },
+            {"success": False, "code": "FREE_REWARD_VERIFICATION_REQUIRED", "error": "需要验证"},
+        ])
+        self.assertFalse(ok)
+        self.assertIn("安全验证", message)
+        self.assertEqual(2, len(calls))
+
+    def test_business_date_mismatch_is_not_confirmed(self):
+        (ok, message), _calls = self._run([
+            {
+                "success": True,
+                "data": {"dailyCheckIn": {"status": "false", "amount": 5000}},
+            },
+            {
+                "success": True,
+                "data": {"dailyCheckIn": {"status": "claimed", "amount": 5000, "businessDate": "2000-01-01"}},
+            },
+        ])
+        self.assertFalse(ok)
+        self.assertIn("未确认", message)
+
+    def test_expired_session_raises(self):
+        with self.assertRaises(RuntimeError):
+            self._run([{"success": False, "code": "100002", "error": "会话已失效"}])

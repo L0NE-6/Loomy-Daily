@@ -6,7 +6,7 @@
 
 **刷新 Loomy 每日赠送积分，完成平台任务中心全部 8 项新手任务，并用任务清单与积分增量双回读确认。**
 
-> 当前版本：**v1.0.4**（2026-11-12） · 核心能力：每日首登积分、任务领取、done/earned 回读、多账号与短信登录
+> 当前版本：**v1.1.0**（2026-12-29） · 核心能力：每日签到（工作区接口）、任务领取、done/earned 回读、多账号与短信登录
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -69,19 +69,24 @@ Loomy 没有独立的传统签到接口，每日赠送积分由每日首次登�
 <a id="protocol"></a>
 ## 🔁 协议、工作原理与回读
 
-业务基址为 `https://loomyad.xunfei.cn`。
+业务基址：签到走 `https://loomy.xunfei.cn`（工作区接口，Bearer + token 头），新手任务走 `https://loomyad.xunfei.cn`。
 
 ```text
-POST /api/v1/points/first-login
+GET  /api/workspace/auth/points-summary          读 dailyCheckIn.status
+POST /api/workspace/points/daily-check-in         body {"businessDate": "YYYY-MM-DD"}
 GET  /api/v1/onboarding/tasks
 POST /api/v1/onboarding/tasks/complete
 GET  /api/v1/onboarding/tasks
 ```
 
+> 旧接口 `loomyad /api/v1/points/first-login` 已失效：它照样返回成功，但每日积分不到账、
+> `dailyCheckIn` 仍是 `false`，脚本不再调用。签到成功以 `data.dailyCheckIn.status=claimed`
+> 且 `businessDate` 为北京今天为准；需要人机验证（`FREE_REWARD_VERIFICATION_REQUIRED`）时如实报失败。
+
 执行顺序：
 
 ```text
-每日首登积分
+每日签到（points-summary → daily-check-in）
   → 任务清单 before
   → 逐项 complete
   → 任务清单 after
@@ -293,7 +298,7 @@ Loomy-Daily/
 <a id="release"></a>
 ## 📦 版本与发布
 
-- 当前版本：`v1.0.4`，新增批量与单条领取的真实回读确认。
+- 当前版本：`v1.1.0`，每日签到改用工作区 daily-check-in 接口（旧 first-login 已失效）。
 - 历史版本保留在 [Releases](https://github.com/L0NE-6/Loomy-Daily/releases)。
 - 变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
